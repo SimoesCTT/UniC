@@ -1,0 +1,17 @@
+[package]
+name = "universal-compiler"
+version = "3.0.1"
+edition = "2021"
+license-file = "LICENSE"
+description = "UniC: a universal multi-target compiler written in pure Rust (std only, zero dependencies)"
+
+[lib]
+name = "unic"
+path = "src/lib.rs"
+
+[[bin]]
+name = "unic"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3

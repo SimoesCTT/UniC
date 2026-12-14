@@ -1,0 +1,17 @@
+// Floats, conversions and a tiny Newton square root.
+fn sqrt_approx(x: float) -> float {
+    let mut guess = x / 2.0;
+    for i in 0..20 {
+        guess = (guess + x / guess) / 2.0;
+    }
+    return guess;
+}
+
+fn main() -> int {
+    print(sqrt_approx(2.0));
+    print(sqrt_approx(144.0));
+    print(int(9.99));
+    print(float(7) / 2.0);
+    print(1.5 + 2.25);
+    return 0;
+}

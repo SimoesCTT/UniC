@@ -1,0 +1,46 @@
+// Numeric edge cases: every target must agree on these.
+// (Booleans and ints only, because float *formatting* differs
+// slightly between targets even when the values agree.)
+
+fn id_int(x: int) -> int { return x; }
+fn id_float(x: float) -> float { return x; }
+
+fn main() -> int {
+    // Int arithmetic wraps (two's complement) on every target,
+    // including the INT64_MIN / -1 corner that traps in hardware.
+    let min = id_int(-9223372036854775807 - 1);
+    let max = id_int(9223372036854775807);
+    print(max + 1);          // wraps to INT64_MIN
+    print(min - 1);          // wraps to INT64_MAX
+    print(id_int(3037000500) * id_int(3037000500));
+    print(-min);             // wraps to INT64_MIN
+    print(min / -1);         // wraps to INT64_MIN, does not trap
+    print(min % -1);         // 0
+    print(-7 / 2);           // -3 (truncates toward zero)
+    print(-7 % 2);           // -1 (sign of the dividend)
+
+    // Float division by zero follows IEEE 754 on every target.
+    let inf = id_float(1.0) / id_float(0.0);
+    let neg_inf = id_float(-1.0) / id_float(0.0);
+    let nan = id_float(0.0) / id_float(0.0);
+    print(inf > 1e308);      // true
+    print(neg_inf < -1e308); // true
+    print(nan == nan);       // false
+    print(nan != nan);       // true
+    print(nan < 1.0);        // false
+    print(nan >= 1.0);       // false
+
+    // The same values produced by constant folding.
+    print(1.0 / 0.0 > 0.0);  // true
+    print(0.0 / 0.0 != 0.0 / 0.0); // true
+
+    // int(float) truncates toward zero and saturates.
+    print(int(3.99));        // 3
+    print(int(-3.99));       // -3
+    print(int(inf));         // INT64_MAX
+    print(int(neg_inf));     // INT64_MIN
+    print(int(nan));         // 0
+    print(int(id_float(1e30)));   // INT64_MAX
+    print(int(id_float(-1e30)));  // INT64_MIN
+    return 0;
+}

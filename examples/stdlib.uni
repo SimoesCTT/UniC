@@ -1,0 +1,18 @@
+// Standard library: import "std"; plus primitive builtins.
+import "std";
+
+fn main() -> int {
+    print(std::upper("hello"));
+    print(std::join(std::split("a,b,c", ","), "-"));
+    print(std::trim("  hi  "));
+    let xs = [3, 1, 2];
+    std::sort_ints(xs);
+    print(xs[0] + xs[1] * 10 + xs[2] * 100);
+    let doubled = std::map(xs, fn(x: int) -> int => x * 2);
+    print(std::sum_ints(doubled));
+    print(std::fold(xs, 0, fn(acc: int, x: int) -> int => acc + x));
+    print(parse_int("42") + 1);
+    print(to_string(7) + "!");
+    print(substr("hello", 1, 3));
+    return 0;
+}

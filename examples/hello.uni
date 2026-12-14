@@ -1,0 +1,11 @@
+// Hello from Uni.
+fn greet(name: string) -> string {
+    return "Hello, " + name + "!";
+}
+
+fn main() -> int {
+    print(greet("world"));
+    print("len of that greeting:");
+    print(len(greet("world")));
+    return 0;
+}

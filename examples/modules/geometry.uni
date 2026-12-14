@@ -1,0 +1,25 @@
+// Imports math.uni from the same directory.
+import "math.uni";
+
+pub struct Point {
+    x: int,
+    y: int
+}
+
+pub enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Unit
+}
+
+pub fn area(shape: Shape) -> int {
+    return match shape {
+        Shape::Circle(r) => 3 * math::square(r),
+        Shape::Rect(w, h) => w * h,
+        Shape::Unit => 1
+    };
+}
+
+pub fn distance_squared(p: Point) -> int {
+    return math::square(p.x) + math::square(p.y);
+}

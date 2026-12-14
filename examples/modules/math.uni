@@ -1,0 +1,12 @@
+// A library module: only `pub` items are visible to importers.
+fn multiply(a: int, b: int) -> int {
+    return a * b;
+}
+
+pub fn square(n: int) -> int {
+    return multiply(n, n);
+}
+
+pub fn cube(n: int) -> int {
+    return multiply(square(n), n);
+}

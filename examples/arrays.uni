@@ -1,0 +1,36 @@
+// Dynamic arrays: literals, push/pop, indexing, for-each, aliasing.
+fn sum(values: int[]) -> int {
+    let mut total = 0;
+    for v in values {
+        total = total + v;
+    }
+    return total;
+}
+
+fn main() -> int {
+    let mut numbers = [10, 20, 30];
+    push(numbers, 40);
+    numbers[0] = 5;
+    print(len(numbers));
+    print(sum(numbers));
+    print(pop(numbers));
+    print(sum(numbers));
+
+    // Assignment aliases the same array.
+    let alias = numbers;
+    push(alias, 99);
+    print(len(numbers));
+    print(numbers[3]);
+
+    // Nested arrays and an empty array with an annotation.
+    let grid = [[1, 2], [3, 4, 5]];
+    print(grid[1][2]);
+    print(len(grid[0]));
+    let names: string[] = [];
+    push(names, "finch");
+    push(names, "uni");
+    for name in names {
+        print(name);
+    }
+    return 0;
+}

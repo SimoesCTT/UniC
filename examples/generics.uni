@@ -1,0 +1,29 @@
+// Generic structs, enums and functions, monomorphized per concrete use.
+struct Pair<T, U> { first: T, second: U }
+enum Option<T> { Some(T), None }
+
+fn id<T>(x: T) -> T { return x; }
+
+fn swap<T, U>(p: Pair<T, U>) -> Pair<U, T> {
+    return Pair { first: p.second, second: p.first };
+}
+
+fn unwrap_or<T>(opt: Option<T>, fallback: T) -> T {
+    return match opt {
+        Option::Some(v) => v,
+        Option::None => fallback
+    };
+}
+
+fn main() -> int {
+    let p = Pair { first: 1, second: "one" };
+    let q = swap(p);
+    print(q.first);
+    print(q.second);
+    print(id(42));
+    print(id("hi"));
+    print(unwrap_or(Option::Some(7), 0));
+    let none: Option<int> = Option::None;
+    print(unwrap_or(none, 99));
+    return 0;
+}

@@ -1,0 +1,23 @@
+// Multi-file program: imports are transitive and diamond imports
+// (math is imported here and by geometry) load the module once.
+import "modules/math.uni";
+import "modules/geometry.uni";
+
+fn main() -> int {
+    print(math::cube(3));
+    let point = geometry::Point { x: 3, y: 4 };
+    print(geometry::distance_squared(point));
+    let shapes: geometry::Shape[] = [
+        geometry::Shape::Circle(2),
+        geometry::Shape::Rect(3, 4),
+        geometry::Shape::Unit
+    ];
+    for shape in shapes {
+        print(geometry::area(shape));
+        match shape {
+            geometry::Shape::Circle(r) => { print(r); }
+            _ => { print("other"); }
+        }
+    }
+    return 0;
+}

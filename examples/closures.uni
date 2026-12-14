@@ -1,0 +1,21 @@
+// Closures: function types, captures, named functions as values.
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x); }
+fn double(n: int) -> int { return n * 2; }
+
+fn make_adder(n: int) -> fn(int) -> int {
+    return fn(x: int) -> int { return x + n; };
+}
+
+fn main() -> int {
+    print(apply(double, 21));
+    let add5 = make_adder(5);
+    print(add5(10));
+    // Captured variables persist across calls.
+    let mut counter = 0;
+    let inc = fn() -> int { counter = counter + 1; return counter; };
+    print(inc());
+    print(inc());
+    let handlers: (fn(int) -> int)[] = [double, fn(x: int) -> int => x + 100];
+    print(handlers[1](1));
+    return 0;
+}

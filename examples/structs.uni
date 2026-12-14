@@ -1,0 +1,42 @@
+// Structs: declarations, literals, fields, arrays of structs, nesting.
+struct Point {
+    x: int,
+    y: int
+}
+
+struct Person {
+    name: string,
+    age: int,
+    home: Point,
+    scores: int[]
+}
+
+fn manhattan(p: Point) -> int {
+    return p.x + p.y;
+}
+
+fn birthday(person: Person) {
+    person.age = person.age + 1;
+}
+
+fn main() -> int {
+    let origin = Point { x: 0, y: 0 };
+    let p = Point { x: 3, y: 4 };
+    p.x = 10;
+    print(manhattan(p));
+    print(origin.x);
+
+    let people: Person[] = [];
+    push(people, Person { name: "Ada", age: 36, home: p, scores: [9, 10] });
+    push(people, Person { name: "Alan", age: 41, home: origin, scores: [7] });
+    for person in people {
+        birthday(person);
+        print(person.name);
+        print(person.age);
+        print(person.home.x);
+        print(len(person.scores));
+    }
+    // Structs alias too: birthday() mutated the stored objects.
+    print(people[0].age);
+    return 0;
+}

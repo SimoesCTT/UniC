@@ -383,8 +383,18 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::Print(expr) => {
+                // Floats print in canonical Uni format (Rust
+                // `{:?}` via the stdlib helper), not Display:
+                // 1.0 and 1e16, not 1 and 10000000000000000.
+                let ty = self.scope.type_of(expr, self.sigs)?;
                 let value = self.expr(expr)?;
-                self.line(&format!("println!(\"{{}}\", {value});"));
+                if ty == Type::Float {
+                    self.line(&format!(
+                        "println!(\"{{}}\", uni_stdlib_to_string_float({value}));"
+                    ));
+                } else {
+                    self.line(&format!("println!(\"{{}}\", {value});"));
+                }
             }
             Stmt::Return(Some(expr)) => {
                 let value = self.expr(expr)?;

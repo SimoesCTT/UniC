@@ -468,8 +468,11 @@ cargo test                    # unit + integration tests
 ```
 
 The backend script compiles the generated C, JavaScript, Python, Rust and
-x86-64 and checks they print exactly what the VM prints (float formatting
-is exempted: `%g`, JS, Python and Rust format floats slightly differently).
+x86-64 and checks they print exactly what the VM prints. Float formatting
+is canonical — shortest round-trip digits, `1.0` not `1`, `1e16` not
+`10000000000000000`, `Infinity`/`NaN` spelled out — and identical on the
+VM, C, JavaScript, Python and Rust targets; only the floats example's
+x86-64 output is exempted (it still prints with `%g`).
 
 ## Limitations (honest list)
 
@@ -480,8 +483,9 @@ is exempted: `%g`, JS, Python and Rust format floats slightly differently).
 - WASM `to_string(float)` formatting is approximate (fixed notation
   with up to 10 fractional digits in the common range) and WASM
   `pow` for non-integer exponents is an approximation; integer
-  exponents are exact. Float formatting differs slightly by target
-  in general.
+  exponents are exact. The x86-64 back end still formats floats
+  with `%g` (`1` for `1.0`, `0.3` for `0.1 + 0.2`); every other
+  target uses the canonical formatting described under Tests.
 - The x86-64 back end targets Linux/System V and links against libc.
 - Generated C uses GNU statement expressions for match expressions, so
   it needs GCC or Clang rather than a strict C11-only compiler.

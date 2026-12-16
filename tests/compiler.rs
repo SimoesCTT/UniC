@@ -923,3 +923,47 @@ fn stdlib_clamp_float_and_repeat() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn float_formatting_is_canonical_across_targets() {
+    // Canonical Uni float formatting (see `format_float` in
+    // ast.rs): shortest round-trip digits, ".0" on integers,
+    // scientific outside decimal exponents [-4, 15]. C %g, JS
+    // String(v) and Python str(v) all disagree with this, so
+    // those runtimes carry their own uni_format_float; the
+    // differential script (scripts/test_backends.sh) checks the
+    // generated programs print exactly this VM output.
+    let source = "fn main() -> int {
+             print(1.0);
+             print(-0.0);
+             print(0.1 + 0.2);
+             print(1.0 / 3.0);
+             print(1234567890123456.0);
+             print(10000000000000000.0);
+             print(1.5e20);
+             print(0.0001);
+             print(0.00001);
+             print(1.0 / 0.0);
+             print(-1.0 / 0.0);
+             print(0.0 / 0.0);
+             print(to_string(2.5e-10));
+             return 0;
+         }";
+    let out = run_source(source).unwrap();
+    assert_eq!(
+        out,
+        "1.0\n-0.0\n0.30000000000000004\n0.3333333333333333\n\
+         1234567890123456.0\n1e16\n1.5e20\n0.0001\n1e-5\n\
+         Infinity\n-Infinity\nNaN\n2.5e-10\n"
+    );
+    for target in [Target::JavaScript, Target::Python] {
+        let generated = generate_source(source, target).unwrap();
+        assert!(
+            generated.contains("uni_format_float"),
+            "target {} lacks the canonical float formatter",
+            target.name()
+        );
+    }
+    let c = generate_source(source, Target::C).unwrap();
+    assert!(!c.contains("\"%g"), "generated C still formats floats with %g");
+}

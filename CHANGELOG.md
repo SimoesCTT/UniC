@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0.2
+
+- Canonical float formatting: `print` and `to_string(float)` now produce
+  identical output on the VM, C, JavaScript, Python and Rust targets
+  (shortest round-trip digits, `1.0`, `1e16`, `1e-5`, `Infinity`, `NaN`).
+  Previously C used `%g`, JavaScript `String(v)`, Python `str(v)` and
+  generated Rust `Display`, so the same program printed different float
+  text per target. x86-64 (`%g`) and WASM (approximate) remain as
+  documented limitations. The differential backend script now checks the
+  floats example exactly on C/JS/Python/Rust instead of exempting it.
+
 ## 3.0.1
 
 - Differential-testing bugfix release across all seven back ends.

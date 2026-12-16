@@ -80,8 +80,42 @@ function uni_parse_float(s) {
   if (lower === "nan" || lower === "+nan" || lower === "-nan") return NaN;
   return NaN;
 }
+// Canonical Uni float formatting, identical to the VM (Rust
+// `{:?}` on f64): shortest round-trip digits, fixed notation for
+// decimal exponents in [-4, 15] with a trailing ".0" on integers,
+// scientific ("1.5e20", "1e-5") outside that range. String(v)
+// disagrees (1 vs 1.0, 1e+21 vs 1e21, 0.00001 vs 1e-5).
+function uni_format_float(v) {
+  if (Number.isNaN(v)) return "NaN";
+  if (v === Infinity) return "Infinity";
+  if (v === -Infinity) return "-Infinity";
+  if (v === 0) return Object.is(v, -0) ? "-0.0" : "0.0";
+  let sci = "";
+  for (let prec = 0; prec < 17; prec++) {
+    sci = v.toExponential(prec);
+    if (Number(sci) === v) break;
+  }
+  const m = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(sci);
+  const neg = m[1] === "-";
+  let digits = (m[2] + (m[3] || "")).replace(/0+$/, "") || "0";
+  const exp10 = parseInt(m[4], 10);
+  let out = neg ? "-" : "";
+  if (exp10 >= 16 || exp10 <= -5) {
+    out += digits[0];
+    if (digits.length > 1) out += "." + digits.slice(1);
+    out += "e" + exp10;
+  } else if (exp10 >= 0) {
+    const intDigits = exp10 + 1;
+    out += digits.slice(0, intDigits).padEnd(intDigits, "0");
+    out += "." + (digits.length > intDigits ? digits.slice(intDigits) : "0");
+  } else {
+    out += "0." + "0".repeat(-exp10 - 1) + digits;
+  }
+  return out;
+}
 function uni_to_string(v) {
   if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "number") return uni_format_float(v);
   return String(v);
 }
 function uni_substr(s, start, len) {
@@ -227,6 +261,8 @@ impl<'a> Gen<'a> {
                 let value = self.expr(expr)?;
                 if ty == Type::Int {
                     self.line(&format!("console.log(({value}).toString());"));
+                } else if ty == Type::Float {
+                    self.line(&format!("console.log(uni_format_float({value}));"));
                 } else {
                     self.line(&format!("console.log({value});"));
                 }

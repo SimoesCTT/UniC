@@ -135,14 +135,47 @@ def uni_parse_float(s):
         return math.nan
 
 
+def uni_format_float(v):
+    # Canonical Uni float formatting, identical to the VM (Rust
+    # `{:?}` on f64): shortest round-trip digits, fixed notation
+    # for decimal exponents in [-4, 15], scientific ("1.5e20",
+    # "1e-5") outside that range. str(v) disagrees (1e+16 vs
+    # 1e16, 1e-05 vs 1e-5).
+    if math.isnan(v):
+        return "NaN"
+    if math.isinf(v):
+        return "Infinity" if v > 0 else "-Infinity"
+    if v == 0.0:
+        return "-0.0" if math.copysign(1.0, v) < 0 else "0.0"
+    sci = ""
+    for prec in range(17):
+        sci = format(v, ".{}e".format(prec))
+        if float(sci) == v:
+            break
+    mantissa, _, exponent = sci.partition("e")
+    exp10 = int(exponent)
+    neg = mantissa.startswith("-")
+    digits = mantissa.lstrip("-").replace(".", "").rstrip("0") or "0"
+    out = "-" if neg else ""
+    if exp10 >= 16 or exp10 <= -5:
+        out += digits[0]
+        if len(digits) > 1:
+            out += "." + digits[1:]
+        out += "e" + str(exp10)
+    elif exp10 >= 0:
+        int_digits = exp10 + 1
+        out += digits[:int_digits].ljust(int_digits, "0")
+        out += "." + (digits[int_digits:] if len(digits) > int_digits else "0")
+    else:
+        out += "0." + "0" * (-exp10 - 1) + digits
+    return out
+
+
 def uni_to_string(v):
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, float):
-        if math.isnan(v):
-            return "NaN"
-        if math.isinf(v):
-            return "Infinity" if v > 0 else "-Infinity"
+        return uni_format_float(v)
     return str(v)
 
 
@@ -362,6 +395,8 @@ impl<'a> Gen<'a> {
                 let value = self.expr(expr)?;
                 if ty == Type::Bool {
                     self.line(&format!("print(\"true\" if ({value}) else \"false\")"));
+                } else if ty == Type::Float {
+                    self.line(&format!("print(uni_format_float({value}))"));
                 } else {
                     self.line(&format!("print({value})"));
                 }

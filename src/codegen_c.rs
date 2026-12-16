@@ -263,9 +263,74 @@ static const char *uni_to_string_int(int64_t v) {
     snprintf(buf, 32, "%" PRId64, v);
     return buf;
 }
+/* Canonical Uni float formatting, identical to the VM (Rust
+   `{:?}` on f64, see `format_float` in ast.rs): shortest
+   round-trip digits, fixed notation for decimal exponents in
+   [-4, 15] with a trailing ".0" on integers, scientific notation
+   ("1.5e20", "1e-5") outside that range, and NaN / Infinity /
+   -Infinity spelled out. printf %g disagrees on all of those
+   (1 vs 1.0, 0.3 vs 0.30000000000000004, inf vs Infinity), so the
+   digits are found by trying %.0e .. %.16e until strtod parses
+   back to the exact same bits, then laid out by hand. */
 static const char *uni_to_string_float(double v) {
     char *buf = (char *)uni_malloc(64);
-    snprintf(buf, 64, "%g", v);
+    if (v != v) { snprintf(buf, 64, "NaN"); return buf; }
+    if (v == INFINITY) { snprintf(buf, 64, "Infinity"); return buf; }
+    if (v == -INFINITY) { snprintf(buf, 64, "-Infinity"); return buf; }
+    if (v == 0.0) { snprintf(buf, 64, signbit(v) ? "-0.0" : "0.0"); return buf; }
+    char sci[64];
+    int prec;
+    for (prec = 0; prec < 17; prec++) {
+        snprintf(sci, sizeof sci, "%.*e", prec, v);
+        double back = strtod(sci, NULL);
+        int64_t a, b;
+        memcpy(&a, &v, 8);
+        memcpy(&b, &back, 8);
+        if (a == b) break;
+    }
+    /* sci is [-]d[.ddd]e[+-]XX; collect the digits and exponent. */
+    char digits[24];
+    int ndigits = 0;
+    const char *p = sci;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    for (; *p && *p != 'e'; p++) {
+        if (*p != '.') digits[ndigits++] = *p;
+    }
+    digits[ndigits] = '\0';
+    while (ndigits > 1 && digits[ndigits - 1] == '0') digits[--ndigits] = '\0';
+    int exp10 = atoi(p + 1);
+    char *o = buf;
+    if (neg) *o++ = '-';
+    if (exp10 >= 16 || exp10 <= -5) {
+        *o++ = digits[0];
+        if (ndigits > 1) {
+            *o++ = '.';
+            memcpy(o, digits + 1, (size_t)(ndigits - 1));
+            o += ndigits - 1;
+        }
+        o += sprintf(o, "e%d", exp10);
+    } else if (exp10 >= 0) {
+        int int_digits = exp10 + 1;
+        int i;
+        for (i = 0; i < int_digits; i++)
+            *o++ = i < ndigits ? digits[i] : '0';
+        *o++ = '.';
+        if (ndigits > int_digits) {
+            memcpy(o, digits + int_digits, (size_t)(ndigits - int_digits));
+            o += ndigits - int_digits;
+        } else {
+            *o++ = '0';
+        }
+    } else {
+        *o++ = '0';
+        *o++ = '.';
+        int i;
+        for (i = 0; i < -exp10 - 1; i++) *o++ = '0';
+        memcpy(o, digits, (size_t)ndigits);
+        o += ndigits;
+    }
+    *o = '\0';
     return buf;
 }
 static const char *uni_to_string_bool(bool v) { return v ? "true" : "false"; }
@@ -596,7 +661,9 @@ impl<'a> Gen<'a> {
                     Type::Int => self.line(&format!(
                         "printf(\"%\" PRId64 \"\\n\", (int64_t)({value}));"
                     )),
-                    Type::Float => self.line(&format!("printf(\"%g\\n\", (double)({value}));")),
+                    Type::Float => self.line(&format!(
+                        "printf(\"%s\\n\", uni_to_string_float((double)({value})));"
+                    )),
                     Type::Bool => self.line(&format!(
                         "printf(\"%s\\n\", ({value}) ? \"true\" : \"false\");"
                     )),

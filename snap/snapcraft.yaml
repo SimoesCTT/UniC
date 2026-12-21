@@ -1,0 +1,27 @@
+name: unic
+base: core24
+version: '3.0.3'
+summary: UniC compiler and language with seven back ends, in pure Rust
+description: |
+  UniC is a pure-Rust, std-only compiler and language with seven back
+  ends: VM, C, JavaScript, Python, Rust, WebAssembly and x86-64.
+  Canonical float formatting is byte-identical across VM, C and x86-64.
+
+  Published by SimoesCTT under the UniC Source-Available Licence 1.0.
+  Individual use is open; Linux distributions may not package or
+  redistribute UniC without prior written permission. This snap is
+  published by the author.
+
+  Source: https://github.com/SimoesCTT/UniC
+  Full product: https://payhip.com/b/OZlFm
+grade: stable
+confinement: strict
+license: LicenseRef-SimoesCTT-Source-Available-1.0
+apps:
+  unic:
+    command: bin/unic
+    plugs: [home]
+parts:
+  unic:
+    plugin: rust
+    source: .

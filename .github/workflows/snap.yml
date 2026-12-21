@@ -8,9 +8,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: snapcore/action-build@v1
-        id: build
+      - name: Install snapcraft
+        run: sudo snap install snapcraft --classic
+      - name: Build snap
+        run: |
+          set -o pipefail
+          sudo snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log || { tail -c 3000 snapcraft.log | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: snap
-          path: ${{ steps.build.outputs.snap }}
+          name: snap-build
+          path: |
+            *.snap
+            snapcraft.log

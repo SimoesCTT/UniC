@@ -16,7 +16,6 @@ description: |
   Full product: https://payhip.com/b/OZlFm
 grade: stable
 confinement: strict
-license: LicenseRef-SimoesCTT-Source-Available-1.0
 apps:
   unic:
     command: bin/unic

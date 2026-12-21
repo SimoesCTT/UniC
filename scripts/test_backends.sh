@@ -36,12 +36,10 @@ for example in examples/*.uni; do
     "$UNIC" build "$example" --target wasm -o "$WORK/$name.wat" >/dev/null
     grep -q '(module' "$WORK/$name.wat"
 
+    # Float formatting is canonical (identical to the VM) on C,
+    # JS, Python, Rust and x86-64, so every example including
+    # floats is diffed on every compiled target.
     targets="c js py rs x86"
-    if [ "$name" = "floats" ]; then
-        # Float formatting is canonical (identical to the VM) on
-        # C, JS, Python and Rust; x86-64 still prints with %g.
-        targets="c js py rs"
-    fi
     for target in $targets; do
         if ! diff -u "$WORK/$name.vm.txt" "$WORK/$name.$target.txt" > /dev/null; then
             echo "MISMATCH: $name vm vs $target"

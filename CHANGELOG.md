@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0.3
+
+- Canonical float formatting on x86-64: `print` and `to_string(float)`
+  in generated assembly now match the VM exactly (shortest round-trip
+  digits, `1.0`, `1e16`, `1e-5`, `Infinity`, `NaN`) instead of printf
+  `%g` (`1`, `0.3`, `inf`). The runtime helper finds the shortest
+  round-trip digits with `%.*e`/`strtod`, mirroring the C target, and
+  lays them out by hand. WASM remains approximate. The differential
+  backend script now diffs the floats example on x86-64 too, so every
+  example is checked on every compiled target.
+
 ## 3.0.2
 
 - Canonical float formatting: `print` and `to_string(float)` now produce

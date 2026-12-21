@@ -32,7 +32,6 @@ pub fn generate(program: &Program, sigs: &Signatures) -> Result<String> {
     out.push_str("# Assemble and link with: gcc program.s -o program\n\n");
     out.push_str("    .section .rodata\n");
     out.push_str(".Lfmt_int:   .asciz \"%ld\\n\"\n");
-    out.push_str(".Lfmt_float: .asciz \"%g\\n\"\n");
     out.push_str(".Lfmt_str:   .asciz \"%s\\n\"\n");
     out.push_str(".Ltrue:      .asciz \"true\"\n");
     out.push_str(".Lfalse:     .asciz \"false\"\n");
@@ -42,7 +41,13 @@ pub fn generate(program: &Program, sigs: &Signatures) -> Result<String> {
     out.push_str(".Ldiv_zero_msg: .asciz \"runtime error: division by zero\\n\"\n");
     out.push_str(".Lmod_zero_msg: .asciz \"runtime error: modulo by zero\\n\"\n");
     out.push_str(".Lfmt_int_str: .asciz \"%ld\"\n");
-    out.push_str(".Lfmt_float_str: .asciz \"%g\"\n");
+    out.push_str(".Lfmt_sci:   .asciz \"%.*e\"\n");
+    out.push_str(".Lfmt_exp:   .asciz \"e%ld\"\n");
+    out.push_str(".Lnan_str:   .asciz \"NaN\"\n");
+    out.push_str(".Linf_str:   .asciz \"Infinity\"\n");
+    out.push_str(".Lninf_str:  .asciz \"-Infinity\"\n");
+    out.push_str(".Lzero_str:  .asciz \"0.0\"\n");
+    out.push_str(".Lnzero_str: .asciz \"-0.0\"\n");
     out.push_str(".Lmode_rb:   .asciz \"rb\"\n");
     out.push_str(".Lmode_wb:   .asciz \"wb\"\n");
     out.push_str(".Lread_err:  .asciz \"runtime error: cannot read file %s\\n\"\n");
@@ -721,6 +726,17 @@ uni_rt_to_string_int:
     pop %rbp
     ret
 
+    # Canonical Uni float formatting, identical to the VM (Rust
+    # `{:?}` on f64, see `format_float` in ast.rs) and to the C
+    # target's uni_to_string_float: shortest round-trip digits,
+    # fixed notation for decimal exponents in [-4, 15] with a
+    # trailing ".0" on integers, scientific notation ("1.5e20",
+    # "1e-5") outside that range, NaN / Infinity / -Infinity
+    # spelled out. printf %g disagrees on all of those (1 vs 1.0,
+    # 0.3 vs 0.30000000000000004, inf vs Infinity), so the digits
+    # are found by trying %.0e .. %.16e until strtod parses back
+    # to the exact same bits, then laid out by hand.
+    # Input: %rdi = f64 bit pattern. Returns malloc'd char*.
     .globl uni_rt_to_string_float
     .type uni_rt_to_string_float, @function
 uni_rt_to_string_float:
@@ -730,19 +746,245 @@ uni_rt_to_string_float:
     push %r12
     push %r13
     push %r14
+    sub $160, %rsp
     mov %rdi, %r12
     mov $64, %rdi
     call malloc@PLT
     test %rax, %rax
     je .Loom
     mov %rax, %rbx
-    mov %rax, %rdi
+    # Classify by bit pattern: |v| > inf bits is NaN, == is
+    # Infinity, == 0 is signed zero.
+    mov %r12, %rax
+    movabs $9223372036854775807, %rcx
+    and %rcx, %rax
+    movabs $9218868437227405312, %rcx
+    cmp %rcx, %rax
+    ja .Ltsf_nan
+    je .Ltsf_inf
+    test %rax, %rax
+    je .Ltsf_zero
+    # Shortest round-trip digits via %.*e + strtod bit compare.
+    # %r13 = precision, sci buffer at -96(%rbp).
+    xor %r13d, %r13d
+.Ltsf_prec_loop:
+    lea -96(%rbp), %rdi
     mov $64, %rsi
-    lea .Lfmt_float_str(%rip), %rdx
+    lea .Lfmt_sci(%rip), %rdx
+    mov %r13, %rcx
     movq %r12, %xmm0
     mov $1, %eax
     call snprintf@PLT
+    lea -96(%rbp), %rdi
+    xor %esi, %esi
+    call strtod@PLT
+    movq %xmm0, %rax
+    cmp %r12, %rax
+    je .Ltsf_parse
+    inc %r13
+    cmp $17, %r13
+    jl .Ltsf_prec_loop
+.Ltsf_parse:
+    # sci is [-]d[.ddd]e[+-]XX; collect digits at -128(%rbp),
+    # %r13 = digit count, %r14 = negative flag.
+    lea -96(%rbp), %rcx
+    xor %r14d, %r14d
+    cmpb $45, (%rcx)
+    jne .Ltsf_digits_init
+    mov $1, %r14
+    inc %rcx
+.Ltsf_digits_init:
+    xor %r13d, %r13d
+.Ltsf_digit_loop:
+    movzbq (%rcx), %rax
+    cmp $101, %rax
+    je .Ltsf_digits_done
+    cmp $46, %rax
+    je .Ltsf_digit_skip
+    lea -128(%rbp), %rdx
+    mov %al, (%rdx,%r13)
+    inc %r13
+.Ltsf_digit_skip:
+    inc %rcx
+    jmp .Ltsf_digit_loop
+.Ltsf_digits_done:
+    lea -128(%rbp), %rdx
+    movb $0, (%rdx,%r13)
+.Ltsf_strip:
+    cmp $1, %r13
+    jle .Ltsf_exp
+    lea -128(%rbp), %rdx
+    movzbq -1(%rdx,%r13), %rax
+    cmp $48, %rax
+    jne .Ltsf_exp
+    dec %r13
+    movb $0, (%rdx,%r13)
+    jmp .Ltsf_strip
+.Ltsf_exp:
+    inc %rcx
+    xor %r8d, %r8d
+    cmpb $45, (%rcx)
+    jne .Ltsf_exp_plus
+    mov $1, %r8
+    inc %rcx
+    jmp .Ltsf_exp_digits
+.Ltsf_exp_plus:
+    cmpb $43, (%rcx)
+    jne .Ltsf_exp_digits
+    inc %rcx
+.Ltsf_exp_digits:
+    xor %eax, %eax
+.Ltsf_exp_loop:
+    movzbq (%rcx), %rdx
+    test %rdx, %rdx
+    je .Ltsf_exp_done
+    imul $10, %rax
+    lea -48(%rdx), %rdx
+    add %rdx, %rax
+    inc %rcx
+    jmp .Ltsf_exp_loop
+.Ltsf_exp_done:
+    test %r8, %r8
+    je .Ltsf_exp_store
+    neg %rax
+.Ltsf_exp_store:
+    mov %rax, -136(%rbp)
+    # Lay out into the output buffer; %r8 = write pointer.
+    mov %rbx, %r8
+    test %r14, %r14
+    je .Ltsf_layout
+    movb $45, (%r8)
+    inc %r8
+.Ltsf_layout:
+    mov -136(%rbp), %rax
+    cmp $16, %rax
+    jge .Ltsf_sci
+    cmp $-5, %rax
+    jle .Ltsf_sci
+    cmp $0, %rax
+    jge .Ltsf_fixed_int
+    jmp .Ltsf_fixed_frac
+.Ltsf_sci:
+    lea -128(%rbp), %rdx
+    movzbq (%rdx), %rax
+    mov %al, (%r8)
+    inc %r8
+    cmp $1, %r13
+    jle .Ltsf_sci_exp
+    movb $46, (%r8)
+    inc %r8
+    mov $1, %rcx
+.Ltsf_sci_copy:
+    cmp %r13, %rcx
+    jge .Ltsf_sci_exp
+    lea -128(%rbp), %rdx
+    movzbq (%rdx,%rcx), %rax
+    mov %al, (%r8)
+    inc %r8
+    inc %rcx
+    jmp .Ltsf_sci_copy
+.Ltsf_sci_exp:
+    mov %r8, -144(%rbp)
+    mov %r8, %rdi
+    mov $32, %rsi
+    lea .Lfmt_exp(%rip), %rdx
+    mov -136(%rbp), %rcx
+    xor %eax, %eax
+    call snprintf@PLT
+    add -144(%rbp), %rax
+    movb $0, (%rax)
+    jmp .Ltsf_ret
+.Ltsf_fixed_int:
+    mov -136(%rbp), %r9
+    inc %r9
+    xor %ecx, %ecx
+.Ltsf_int_loop:
+    cmp %r9, %rcx
+    jge .Ltsf_int_dot
+    cmp %r13, %rcx
+    jge .Ltsf_int_zero
+    lea -128(%rbp), %rdx
+    movzbq (%rdx,%rcx), %rax
+    jmp .Ltsf_int_store
+.Ltsf_int_zero:
+    mov $48, %rax
+.Ltsf_int_store:
+    mov %al, (%r8)
+    inc %r8
+    inc %rcx
+    jmp .Ltsf_int_loop
+.Ltsf_int_dot:
+    movb $46, (%r8)
+    inc %r8
+    cmp %r9, %r13
+    jle .Ltsf_frac_zero
+    mov %r9, %rcx
+.Ltsf_frac_copy:
+    cmp %r13, %rcx
+    jge .Ltsf_term
+    lea -128(%rbp), %rdx
+    movzbq (%rdx,%rcx), %rax
+    mov %al, (%r8)
+    inc %r8
+    inc %rcx
+    jmp .Ltsf_frac_copy
+.Ltsf_frac_zero:
+    movb $48, (%r8)
+    inc %r8
+    jmp .Ltsf_term
+.Ltsf_fixed_frac:
+    movb $48, (%r8)
+    inc %r8
+    movb $46, (%r8)
+    inc %r8
+    mov -136(%rbp), %rcx
+    neg %rcx
+    dec %rcx
+.Ltsf_frac_zeros:
+    test %rcx, %rcx
+    je .Ltsf_frac_digits_init
+    movb $48, (%r8)
+    inc %r8
+    dec %rcx
+    jmp .Ltsf_frac_zeros
+.Ltsf_frac_digits_init:
+    xor %ecx, %ecx
+.Ltsf_frac_digits:
+    cmp %r13, %rcx
+    jge .Ltsf_term
+    lea -128(%rbp), %rdx
+    movzbq (%rdx,%rcx), %rax
+    mov %al, (%r8)
+    inc %r8
+    inc %rcx
+    jmp .Ltsf_frac_digits
+.Ltsf_term:
+    movb $0, (%r8)
+    jmp .Ltsf_ret
+.Ltsf_nan:
+    lea .Lnan_str(%rip), %rsi
+    jmp .Ltsf_copy_special
+.Ltsf_inf:
+    cmp $0, %r12
+    jl .Ltsf_ninf
+    lea .Linf_str(%rip), %rsi
+    jmp .Ltsf_copy_special
+.Ltsf_ninf:
+    lea .Lninf_str(%rip), %rsi
+    jmp .Ltsf_copy_special
+.Ltsf_zero:
+    cmp $0, %r12
+    jl .Ltsf_nzero
+    lea .Lzero_str(%rip), %rsi
+    jmp .Ltsf_copy_special
+.Ltsf_nzero:
+    lea .Lnzero_str(%rip), %rsi
+.Ltsf_copy_special:
+    mov %rbx, %rdi
+    call strcpy@PLT
+.Ltsf_ret:
     mov %rbx, %rax
+    add $160, %rsp
     pop %r14
     pop %r13
     pop %r12
@@ -1388,9 +1630,14 @@ impl<'a> Gen<'a> {
                         self.emit("xor %eax, %eax");
                     }
                     Type::Float => {
-                        self.emit("movq %rax, %xmm0");
-                        self.emit("lea .Lfmt_float(%rip), %rdi");
-                        self.emit("mov $1, %eax");
+                        // Canonical formatting via the runtime
+                        // helper, then print as a string: %g would
+                        // disagree with every other target.
+                        self.emit("mov %rax, %rdi");
+                        self.aligned_call("uni_rt_to_string_float");
+                        self.emit("mov %rax, %rsi");
+                        self.emit("lea .Lfmt_str(%rip), %rdi");
+                        self.emit("xor %eax, %eax");
                     }
                     Type::Bool => {
                         self.emit("test %rax, %rax");

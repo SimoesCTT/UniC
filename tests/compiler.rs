@@ -966,4 +966,40 @@ fn float_formatting_is_canonical_across_targets() {
     }
     let c = generate_source(source, Target::C).unwrap();
     assert!(!c.contains("\"%g"), "generated C still formats floats with %g");
+    let x86 = generate_source(source, Target::X86).unwrap();
+    assert!(
+        x86.contains("uni_rt_to_string_float"),
+        "x86-64 lacks the canonical float formatter"
+    );
+    assert!(
+        !x86.contains("\"%g"),
+        "generated x86-64 still formats floats with %g"
+    );
+}
+
+#[test]
+fn x86_float_formatting_is_canonical() {
+    // The x86-64 runtime helper must carry the canonical layout
+    // (shortest round-trip via %.*e/strtod, spelled-out specials),
+    // and print(float) must route through it rather than printf %g.
+    // scripts/test_backends.sh runs the generated assembly and
+    // diffs its float output against the VM.
+    let source = "fn main() -> int {
+             print(1.0);
+             print(to_string(0.1 + 0.2));
+             return 0;
+         }";
+    let x86 = generate_source(source, Target::X86).unwrap();
+    for needle in [
+        "uni_rt_to_string_float:",
+        ".asciz \"%.*e\"",
+        ".asciz \"NaN\"",
+        ".asciz \"Infinity\"",
+        ".asciz \"-Infinity\"",
+        ".asciz \"-0.0\"",
+        "call strtod@PLT",
+    ] {
+        assert!(x86.contains(needle), "x86-64 output lacks {needle}");
+    }
+    assert!(!x86.contains("\"%g"), "x86-64 still formats floats with %g");
 }

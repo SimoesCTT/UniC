@@ -392,10 +392,10 @@ pub fn escape_string(s: &str) -> String {
 /// for decimal exponents in [-4, 15] with a trailing `.0` on
 /// integers, scientific notation (`1.5e20`, `1e-5`) outside that
 /// range, `NaN` / `Infinity` / `-Infinity` spelled out. The C,
-/// JavaScript and Python runtimes reimplement exactly this layout
-/// (their native `%g` / `String(v)` / `str(v)` all disagree); the
-/// Rust back end gets it from `{:?}` directly. x86-64 still uses
-/// `%g` and WASM is approximate — see README limitations.
+/// JavaScript, Python and x86-64 runtimes reimplement exactly
+/// this layout (their native `%g` / `String(v)` / `str(v)` all
+/// disagree); the Rust back end gets it from `{:?}` directly.
+/// WASM is approximate — see README limitations.
 pub fn format_float(v: f64) -> String {
     if v.is_nan() {
         return "NaN".to_string();

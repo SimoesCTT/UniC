@@ -445,7 +445,7 @@ static const char *uni_from_char_code(int64_t code) {
 "#;
 
 pub fn generate(program: &Program, sigs: &Signatures) -> Result<String> {
-    let mut gen = Gen { sigs, scope: VarScope::new(), out: String::new(), indent: 0 };
+    let mut gen = Gen { sigs, scope: VarScope::new(), out: String::new(), indent: 0, temp_counter: 0 };
     gen.out.push_str(RUNTIME);
     // Struct definitions first (fields may reference other structs
     // only through pointers, so declaration order does not matter
@@ -570,6 +570,7 @@ struct Gen<'a> {
     scope: VarScope,
     out: String,
     indent: usize,
+    temp_counter: usize,
 }
 
 impl<'a> Gen<'a> {
@@ -579,6 +580,35 @@ impl<'a> Gen<'a> {
         }
         self.out.push_str(text);
         self.out.push('\n');
+    }
+
+    /// Evaluate `parts` strictly left-to-right, then `build` with the
+    /// resulting temporaries. C leaves function-argument and operand
+    /// evaluation order unspecified, while Uni specifies left-to-right
+    /// (matching the VM), so multi-part expressions are sequenced
+    /// through declarations in a GNU statement expression (already
+    /// required for match expressions). Single-part expressions are
+    /// emitted unchanged.
+    fn sequenced(
+        &mut self,
+        parts: Vec<(Type, String)>,
+        build: impl FnOnce(&[String]) -> String,
+    ) -> String {
+        if parts.len() < 2 {
+            let values: Vec<String> = parts.into_iter().map(|(_, v)| v).collect();
+            return build(&values);
+        }
+        let mut out = String::from("({ ");
+        let mut temps = Vec::new();
+        for (ty, value) in parts {
+            let temp = format!("__uni_seq_{}", self.temp_counter);
+            self.temp_counter += 1;
+            out.push_str(&format!("{} {} = {}; ", c_type(&ty), temp, value));
+            temps.push(temp);
+        }
+        out.push_str(&build(&temps));
+        out.push_str("; })");
+        out
     }
 
     fn function(&mut self, f: &Function) -> Result<()> {
@@ -641,18 +671,28 @@ impl<'a> Gen<'a> {
                     Type::Array(elem) => *elem,
                     _ => unreachable!("checked index assignment"),
                 };
+                let target_ty = self.scope.type_of(target, self.sigs)?;
                 let target = self.expr(target)?;
                 let index = self.expr(index)?;
                 let value = self.expr(expr)?;
-                self.line(&format!(
-                    "uni_array_set({target}, {index}, {});",
-                    to_slot(&value, &elem)
-                ));
+                let elem2 = elem.clone();
+                let stmt = self.sequenced(
+                    vec![(target_ty, target), (Type::Int, index), (elem, value)],
+                    |t| format!("uni_array_set({}, {}, {})", t[0], t[1], to_slot(&t[2], &elem2)),
+                );
+                self.line(&format!("{stmt};"));
             }
             Stmt::FieldAssign { target, field, expr } => {
+                let target_ty = self.scope.type_of(target, self.sigs)?;
+                let value_ty = self.scope.type_of(expr, self.sigs)?;
                 let target = self.expr(target)?;
                 let value = self.expr(expr)?;
-                self.line(&format!("({target})->{field} = {value};"));
+                let field = field.clone();
+                let stmt = self.sequenced(
+                    vec![(target_ty, target), (value_ty, value)],
+                    |t| format!("({})->{} = {}", t[0], field, t[1]),
+                );
+                self.line(&format!("{stmt};"));
             }
             Stmt::Print(expr) => {
                 let ty = self.scope.type_of(expr, self.sigs)?;
@@ -696,9 +736,10 @@ impl<'a> Gen<'a> {
                 self.scope.push();
                 let unique = self.scope.declare(var, Type::Int);
                 let end_unique = self.scope.declare("__end", Type::Int);
+                self.line(&format!("int64_t {unique} = {start_value};"));
                 self.line(&format!("int64_t {end_unique} = {end_value};"));
                 self.line(&format!(
-                    "for (int64_t {unique} = {start_value}; {unique} < {end_unique}; {unique}++)"
+                    "for (; {unique} < {end_unique}; {unique}++)"
                 ));
                 self.scope.push();
                 self.line("{");
@@ -862,18 +903,29 @@ impl<'a> Gen<'a> {
             }
             Expr::Binary { op, left, right } => {
                 let left_ty = self.scope.type_of(left, self.sigs)?;
+                let right_ty = self.scope.type_of(right, self.sigs)?;
                 let l = self.expr(left)?;
                 let r = self.expr(right)?;
-                match (op, &left_ty) {
-                    (BinOp::Add, Type::Str) => format!("uni_concat({l}, {r})"),
-                    (BinOp::Eq, Type::Str) => format!("uni_str_eq({l}, {r})"),
-                    (BinOp::Ne, Type::Str) => format!("(!uni_str_eq({l}, {r}))"),
-                    (BinOp::Add, Type::Int) => format!("uni_wrap_add({l}, {r})"),
-                    (BinOp::Sub, Type::Int) => format!("uni_wrap_sub({l}, {r})"),
-                    (BinOp::Mul, Type::Int) => format!("uni_wrap_mul({l}, {r})"),
-                    (BinOp::Div, Type::Int) => format!("uni_idiv({l}, {r})"),
-                    (BinOp::Mod, Type::Int) => format!("uni_imod({l}, {r})"),
-                    _ => format!("(({l}) {} ({r}))", op.symbol()),
+                if matches!(op, BinOp::And | BinOp::Or) {
+                    // Short-circuit: the right operand must stay
+                    // conditional, so it is not sequenced eagerly.
+                    format!("(({l}) {} ({r}))", op.symbol())
+                } else {
+                    let op = *op;
+                    self.sequenced(vec![(left_ty.clone(), l), (right_ty, r)], |t| {
+                        let (l, r) = (&t[0], &t[1]);
+                        match (op, &left_ty) {
+                            (BinOp::Add, Type::Str) => format!("uni_concat({l}, {r})"),
+                            (BinOp::Eq, Type::Str) => format!("uni_str_eq({l}, {r})"),
+                            (BinOp::Ne, Type::Str) => format!("(!uni_str_eq({l}, {r}))"),
+                            (BinOp::Add, Type::Int) => format!("uni_wrap_add({l}, {r})"),
+                            (BinOp::Sub, Type::Int) => format!("uni_wrap_sub({l}, {r})"),
+                            (BinOp::Mul, Type::Int) => format!("uni_wrap_mul({l}, {r})"),
+                            (BinOp::Div, Type::Int) => format!("uni_idiv({l}, {r})"),
+                            (BinOp::Mod, Type::Int) => format!("uni_imod({l}, {r})"),
+                            _ => format!("(({l}) {} ({r}))", op.symbol()),
+                        }
+                    })
                 }
             }
             Expr::ArrayLit { elems, elem_type } => {
@@ -883,10 +935,14 @@ impl<'a> Gen<'a> {
                     let value = self.expr(elem_expr)?;
                     values.push(to_slot(&value, &elem));
                 }
-                if values.is_empty() {
+                let count = values.len();
+                if count == 0 {
                     "uni_array_literal(0)".to_string()
                 } else {
-                    format!("uni_array_literal({}, {})", values.len(), values.join(", "))
+                    let parts = values.into_iter().map(|v| (Type::Int, v)).collect();
+                    self.sequenced(parts, |t| {
+                        format!("uni_array_literal({}, {})", count, t.join(", "))
+                    })
                 }
             }
             Expr::Index { target, index } => {
@@ -894,9 +950,12 @@ impl<'a> Gen<'a> {
                     Type::Array(elem) => *elem,
                     _ => unreachable!("checked index"),
                 };
+                let target_ty = self.scope.type_of(target, self.sigs)?;
                 let target = self.expr(target)?;
                 let index = self.expr(index)?;
-                from_slot(&format!("uni_array_get({target}, {index})"), &elem)
+                self.sequenced(vec![(target_ty, target), (Type::Int, index)], |t| {
+                    from_slot(&format!("uni_array_get({}, {})", t[0], t[1]), &elem)
+                })
             }
             Expr::Field { target, field } => {
                 let target = self.expr(target)?;
@@ -904,23 +963,46 @@ impl<'a> Gen<'a> {
             }
             Expr::StructLit { name, fields, .. } => {
                 let def = self.sigs.struct_def(name).expect("checked struct").clone();
-                let mut values = Vec::new();
-                for (field_name, _) in &def.fields {
-                    let value_expr = fields
+                // The VM evaluates field values in source order;
+                // the constructor takes them in definition order.
+                let mut parts = Vec::new();
+                let mut source_order = Vec::new();
+                for (field_name, value_expr) in fields {
+                    let ty = def
+                        .fields
                         .iter()
                         .find(|(n, _)| n == field_name)
-                        .map(|(_, e)| e)
+                        .map(|(_, t)| t.clone())
                         .expect("checked struct literal");
-                    values.push(self.expr(value_expr)?);
+                    source_order.push(field_name.clone());
+                    parts.push((ty, self.expr(value_expr)?));
                 }
-                format!("uni_{name}_new({})", values.join(", "))
+                let name = name.clone();
+                self.sequenced(parts, |t| {
+                    let values: Vec<String> = def
+                        .fields
+                        .iter()
+                        .map(|(field_name, _)| {
+                            let pos = source_order
+                                .iter()
+                                .position(|n| n == field_name)
+                                .expect("checked struct literal");
+                            t[pos].clone()
+                        })
+                        .collect();
+                    format!("uni_{name}_new({})", values.join(", "))
+                })
             }
             Expr::EnumLit { enum_name, variant, args, .. } => {
-                let mut values = Vec::new();
+                let mut parts = Vec::new();
                 for arg in args {
-                    values.push(self.expr(arg)?);
+                    let ty = self.scope.type_of(arg, self.sigs)?;
+                    parts.push((ty, self.expr(arg)?));
                 }
-                format!("uni_{enum_name}_{variant}({})", values.join(", "))
+                let (enum_name, variant) = (enum_name.clone(), variant.clone());
+                self.sequenced(parts, |t| {
+                    format!("uni_{enum_name}_{variant}({})", t.join(", "))
+                })
             }
             Expr::Match { scrutinee, arms } => {
                 // GNU statement expression; requires GCC or Clang.
@@ -1020,9 +1102,13 @@ impl<'a> Gen<'a> {
                         Type::Array(elem) => *elem,
                         _ => unreachable!("checked push"),
                     };
+                    let array_ty = self.scope.type_of(&args[0], self.sigs)?;
                     let array = self.expr(&args[0])?;
                     let value = self.expr(&args[1])?;
-                    format!("uni_array_push({array}, {})", to_slot(&value, &elem))
+                    let elem2 = elem.clone();
+                    self.sequenced(vec![(array_ty, array), (elem, value)], |t| {
+                        format!("uni_array_push({}, {})", t[0], to_slot(&t[1], &elem2))
+                    })
                 }
                 "pop" => {
                     let elem = match self.scope.type_of(&args[0], self.sigs)? {
@@ -1061,10 +1147,14 @@ impl<'a> Gen<'a> {
                     format!("{helper}({value})")
                 }
                 "write_file" | "pow" => {
+                    let a_ty = self.scope.type_of(&args[0], self.sigs)?;
+                    let b_ty = self.scope.type_of(&args[1], self.sigs)?;
                     let a = self.expr(&args[0])?;
                     let b = self.expr(&args[1])?;
                     let helper = if name == "pow" { "pow" } else { "uni_write_file" };
-                    format!("{helper}({a}, {b})")
+                    self.sequenced(vec![(a_ty, a), (b_ty, b)], |t| {
+                        format!("{helper}({}, {})", t[0], t[1])
+                    })
                 }
                 "to_string" => {
                     let arg_ty = self.scope.type_of(&args[0], self.sigs)?;
@@ -1080,20 +1170,27 @@ impl<'a> Gen<'a> {
                     let s = self.expr(&args[0])?;
                     let start = self.expr(&args[1])?;
                     let len = self.expr(&args[2])?;
-                    format!("uni_substr({s}, {start}, {len})")
+                    self.sequenced(
+                        vec![(Type::Str, s), (Type::Int, start), (Type::Int, len)],
+                        |t| format!("uni_substr({}, {}, {})", t[0], t[1], t[2]),
+                    )
                 }
                 "char_at" | "char_code" => {
                     let s = self.expr(&args[0])?;
                     let i = self.expr(&args[1])?;
                     let helper = if name == "char_at" { "uni_char_at" } else { "uni_char_code" };
-                    format!("{helper}({s}, {i})")
+                    self.sequenced(vec![(Type::Str, s), (Type::Int, i)], |t| {
+                        format!("{helper}({}, {})", t[0], t[1])
+                    })
                 }
                 _ => {
-                    let mut values = Vec::new();
+                    let mut parts = Vec::new();
                     for arg in args {
-                        values.push(self.expr(arg)?);
+                        let ty = self.scope.type_of(arg, self.sigs)?;
+                        parts.push((ty, self.expr(arg)?));
                     }
-                    format!("{}({})", fn_name(name), values.join(", "))
+                    let callee = fn_name(name);
+                    self.sequenced(parts, |t| format!("{callee}({})", t.join(", ")))
                 }
             },
         })

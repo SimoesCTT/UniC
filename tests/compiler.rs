@@ -370,7 +370,38 @@ fn float_division_by_zero_is_ieee_and_int_conversion_saturates() {
 fn semantics_example_runs() {
     let out = run_source(include_str!("../examples/semantics.uni")).unwrap();
     assert!(out.starts_with("-9223372036854775808\n9223372036854775807\n"));
-    assert!(out.ends_with("9223372036854775807\n-9223372036854775808\n"));
+    assert!(out.ends_with("1\n2\n3\n6\n10\n20\n30\n4\n5\n9\n"));
+}
+
+#[test]
+fn c_target_sequences_evaluation_left_to_right() {
+    // C leaves argument/operand evaluation order unspecified; Uni
+    // specifies left-to-right, so the C back end must sequence
+    // multi-part expressions through temporaries in source order
+    // (the semantics example checks the observable output on every
+    // target via scripts/test_backends.sh).
+    let source = "fn trace(x: int) -> int { print(x); return x; }
+                  fn add3(a: int, b: int, c: int) -> int { return a + b + c; }
+                  fn main() -> int {
+                      print(add3(trace(1), trace(2), trace(3)));
+                      print(trace(10) + trace(20));
+                      return 0;
+                  }";
+    let c = generate_source(source, Target::C).unwrap();
+    let first = c.find("__uni_seq_").expect("sequenced temporaries");
+    let seq = &c[first..];
+    let one = seq.find("uni_trace(INT64_C(1))").unwrap();
+    let two = seq.find("uni_trace(INT64_C(2))").unwrap();
+    let three = seq.find("uni_trace(INT64_C(3))").unwrap();
+    assert!(one < two && two < three, "arguments not sequenced in order:\n{c}");
+    // Short-circuit operators must not sequence the right operand
+    // eagerly: it stays behind the conditional operator.
+    let c = generate_source(
+        "fn main() -> int { let x = 0; print(x != 0 && 10 / x > 1); return 0; }",
+        Target::C,
+    )
+    .unwrap();
+    assert!(c.contains("&&"), "short-circuit && lost:\n{c}");
 }
 
 #[test]

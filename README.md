@@ -384,9 +384,11 @@ postfix    := primary ("[" expr "]" | "." ident | "(" [expr ("," expr)*] ")")*
 - `for i in a..b` evaluates `a` and `b` once and iterates `a, a+1, …, b-1`
   (empty if `a >= b`). `continue` still increments.
 - `&&` and `||` short-circuit on every target.
-- Arguments evaluate left-to-right, except on the C target where the C
-  standard leaves argument evaluation order unspecified — avoid relying
-  on side effects inside a single call's argument list if you target C.
+- Evaluation is left-to-right on every target: call arguments, binary
+  operands, array elements, struct/enum constructor values and
+  assignment parts with side effects run in source order. (C itself
+  leaves argument/operand order unspecified, so the C back end
+  sequences multi-part expressions through temporaries to match.)
 - Integer division truncates toward zero; `%` takes the sign of the
   dividend (C/Rust semantics) on every target, including Python.
   Integer overflow wraps (two's complement) on every target — add,

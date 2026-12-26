@@ -3,6 +3,8 @@
 // slightly between targets even when the values agree.)
 
 fn id_int(x: int) -> int { return x; }
+fn trace(x: int) -> int { print(x); return x; }
+fn add3(a: int, b: int, c: int) -> int { return a + b + c; }
 fn id_float(x: float) -> float { return x; }
 
 fn main() -> int {
@@ -42,5 +44,14 @@ fn main() -> int {
     print(int(nan));         // 0
     print(int(id_float(1e30)));   // INT64_MAX
     print(int(id_float(-1e30)));  // INT64_MIN
+
+    // Evaluation order is left-to-right on every target, including
+    // C (whose own argument/operand order is unspecified): call
+    // arguments, binary operands and array elements with side
+    // effects print in source order.
+    print(add3(trace(1), trace(2), trace(3)));  // 1, 2, 3, then 6
+    print(trace(10) + trace(20));               // 10, 20, then 30
+    let ordered = [trace(4), trace(5)];
+    print(ordered[0] + ordered[1]);             // 4, 5, then 9
     return 0;
 }

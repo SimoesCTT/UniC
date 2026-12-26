@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.4
+
+- Left-to-right evaluation on the C target: C leaves function-argument
+  and operand evaluation order unspecified, so generated C now
+  sequences call arguments, binary operands (except short-circuit
+  `&&`/`||`), array elements, struct/enum constructor values,
+  index/field assignment parts and multi-argument builtins through
+  temporaries in source order, matching the VM and every other
+  target. Struct literal fields evaluate in source order even when
+  written out of definition order, and `for` bounds evaluate
+  start-then-end. The semantics example now prints side-effect
+  ordering traces, diffed on every compiled target by the backend
+  script.
+
 ## 3.0.3
 
 - Canonical float formatting on x86-64: `print` and `to_string(float)`

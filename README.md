@@ -244,8 +244,13 @@ fn unwrap_or<T>(opt: Option<T>, fallback: T) -> T {
 
 Generics are monomorphized: each concrete use instantiates a
 specialized copy, so there is no runtime cost and every back end gets
-them identically. Unused generic definitions are not instantiated
-(and therefore not fully type-checked). See `examples/generics.uni`.
+them identically. Unused generic definitions are not instantiated,
+but they are still validated for errors that do not depend on the
+type arguments (unknown types, variables and functions, wrong
+argument counts, bad struct/enum literals and patterns, duplicate
+fields/variants/parameters); errors that depend on the concrete
+type arguments are reported when the definition is instantiated.
+See `examples/generics.uni`.
 
 ### Closures
 
@@ -487,7 +492,9 @@ example is diffed on every compiled target like the rest.
 - One source language (Uni), not every language. No classes or
   inheritance; structs, enums, generics, closures and modules cover
   the usual structuring needs. Unused generic definitions are not
-  instantiated, so errors inside them are only reported once used.
+  instantiated, so errors inside them that depend on the concrete
+  type arguments are only reported once used (errors that do not
+  depend on the type arguments are always reported).
 - WASM `to_string(float)` formatting is approximate (fixed notation
   with up to 10 fractional digits in the common range) and WASM
   `pow` for non-integer exponents is an approximation; integer

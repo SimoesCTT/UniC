@@ -18,7 +18,7 @@
 //! and closures work identically on every target.
 
 use crate::ast::*;
-use crate::checker::is_builtin;
+use crate::checker::{builtin_signature, is_builtin};
 use crate::error::{CompileError, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -33,7 +33,9 @@ pub fn lower(program: Program) -> Result<Program> {
 /// monomorphization drops unused generic templates (and before
 /// the checker, which only sees the lowered program):
 /// redefining a builtin name and duplicate type parameters are
-/// errors even in a generic definition that is never instantiated.
+/// errors even in a generic definition that is never instantiated,
+/// and so are the instantiation-independent errors validated by
+/// `validate_generic_templates` below.
 /// (Module-qualified definitions such as `math::len` are caught
 /// earlier, in `compile_file`, before linking renames them.)
 fn validate_definitions(program: &Program) -> Result<()> {
@@ -63,7 +65,554 @@ fn validate_definitions(program: &Program) -> Result<()> {
             )));
         }
     }
+    validate_generic_templates(program)
+}
+
+/// Validate generic templates for the errors that do not depend on
+/// the type arguments they are eventually instantiated with, so a
+/// template that is never used (and is therefore dropped by
+/// monomorphization before the checker runs) is still checked for:
+/// unknown type names and wrong numbers of type arguments in type
+/// positions, duplicate fields/variants/parameters, `void` fields
+/// and payloads, undefined variables and assignment targets,
+/// undefined functions and wrong argument counts, struct literals
+/// with unknown/missing/duplicate fields, enum literals and match
+/// patterns naming unknown enums/variants or the wrong number of
+/// payload values/bindings, and `break`/`continue` outside a loop.
+///
+/// What is deliberately NOT checked here is anything that depends
+/// on the concrete type arguments: whether `x + 1` or `x.field`
+/// type-checks for a parameter `x: T` can only be decided at
+/// instantiation time, and a template that is valid for some type
+/// arguments (say `fn id<T>(x: T) -> string { return x; }` at
+/// `T = string`) must not be rejected because it would fail at
+/// others. Those errors are still reported when the template is
+/// instantiated, exactly as before.
+fn validate_generic_templates(program: &Program) -> Result<()> {
+    let validator = GenericValidator {
+        structs: program.structs.iter().map(|s| (s.name.as_str(), s)).collect(),
+        enums: program.enums.iter().map(|e| (e.name.as_str(), e)).collect(),
+        functions: program
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f))
+            .collect(),
+    };
+    for st in &program.structs {
+        if st.type_params.is_empty() {
+            continue;
+        }
+        let context = format!("generic struct `{}`", st.name);
+        let mut seen = HashSet::new();
+        for (field, ty) in &st.fields {
+            if !seen.insert(field.clone()) {
+                return Err(CompileError::new(format!(
+                    "duplicate field `{field}` in {context}"
+                )));
+            }
+            if *ty == Type::Void {
+                return Err(CompileError::new(format!(
+                    "field `{field}` of {context} cannot have type void"
+                )));
+            }
+            validator.type_ref(ty, &st.type_params, &context)?;
+        }
+    }
+    for en in &program.enums {
+        if en.type_params.is_empty() {
+            continue;
+        }
+        let context = format!("generic enum `{}`", en.name);
+        let mut seen = HashSet::new();
+        for variant in &en.variants {
+            if !seen.insert(variant.name.clone()) {
+                return Err(CompileError::new(format!(
+                    "duplicate variant `{}` in {context}",
+                    variant.name
+                )));
+            }
+            for ty in &variant.fields {
+                if *ty == Type::Void {
+                    return Err(CompileError::new(format!(
+                        "variant `{}::{}` in {context} cannot have a void payload",
+                        en.name, variant.name
+                    )));
+                }
+                validator.type_ref(ty, &en.type_params, &context)?;
+            }
+        }
+    }
+    for f in &program.functions {
+        if f.type_params.is_empty() {
+            continue;
+        }
+        let context = format!("generic function `{}`", f.name);
+        let mut seen = HashSet::new();
+        for (pname, pty) in &f.params {
+            if !seen.insert(pname.clone()) {
+                return Err(CompileError::new(format!(
+                    "duplicate parameter `{pname}` in {context}"
+                )));
+            }
+            validator.type_ref(pty, &f.type_params, &context)?;
+        }
+        validator.type_ref(&f.return_type, &f.type_params, &context)?;
+        let mut scopes: Vec<HashSet<String>> = vec![f.params.iter().map(|(n, _)| n.clone()).collect()];
+        validator.stmts(&f.body, &mut scopes, &f.type_params, &context, 0)?;
+    }
     Ok(())
+}
+
+struct GenericValidator<'a> {
+    structs: HashMap<&'a str, &'a StructDef>,
+    enums: HashMap<&'a str, &'a EnumDef>,
+    functions: HashMap<&'a str, &'a Function>,
+}
+
+impl GenericValidator<'_> {
+    /// A type as written inside a generic definition: every named
+    /// type must be one of the definition's type parameters or a
+    /// defined struct/enum used with exactly as many type
+    /// arguments as it declares.
+    fn type_ref(&self, ty: &Type, type_params: &[String], context: &str) -> Result<()> {
+        match ty {
+            Type::Array(elem) => {
+                if **elem == Type::Void {
+                    return Err(CompileError::new(format!(
+                        "{context}: array element type cannot be void"
+                    )));
+                }
+                self.type_ref(elem, type_params, context)
+            }
+            Type::Struct(name, args) | Type::Enum(name, args) => {
+                if type_params.iter().any(|p| p == name) {
+                    if !args.is_empty() {
+                        return Err(CompileError::new(format!(
+                            "{context}: type parameter `{name}` takes no type arguments"
+                        )));
+                    }
+                    return Ok(());
+                }
+                let declared = if let Some(def) = self.structs.get(name.as_str()) {
+                    Some(("struct", def.type_params.len()))
+                } else if let Some(def) = self.enums.get(name.as_str()) {
+                    Some(("enum", def.type_params.len()))
+                } else {
+                    None
+                };
+                let (kind, expected) = declared.ok_or_else(|| {
+                    CompileError::new(format!("{context}: unknown type `{name}`"))
+                })?;
+                if args.len() != expected {
+                    return Err(CompileError::new(format!(
+                        "{context}: {kind} `{name}` takes {expected} type argument(s), got {}",
+                        args.len()
+                    )));
+                }
+                for arg in args {
+                    self.type_ref(arg, type_params, context)?;
+                }
+                Ok(())
+            }
+            Type::Generic(name) => {
+                if type_params.iter().any(|p| p == name) {
+                    Ok(())
+                } else {
+                    Err(CompileError::new(format!(
+                        "{context}: unknown type `{name}`"
+                    )))
+                }
+            }
+            Type::Func(params, ret) => {
+                for param in params {
+                    self.type_ref(param, type_params, context)?;
+                }
+                self.type_ref(ret, type_params, context)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn type_args(
+        &self,
+        args: &[Type],
+        type_params: &[String],
+        context: &str,
+    ) -> Result<()> {
+        for arg in args {
+            self.type_ref(arg, type_params, context)?;
+        }
+        Ok(())
+    }
+
+    fn in_scope(scopes: &[HashSet<String>], name: &str) -> bool {
+        scopes.iter().rev().any(|scope| scope.contains(name))
+    }
+
+    fn block(
+        &self,
+        stmts: &[Stmt],
+        scopes: &mut Vec<HashSet<String>>,
+        type_params: &[String],
+        context: &str,
+        loop_depth: usize,
+    ) -> Result<()> {
+        scopes.push(HashSet::new());
+        let result = self.stmts(stmts, scopes, type_params, context, loop_depth);
+        scopes.pop();
+        result
+    }
+
+    fn stmts(
+        &self,
+        stmts: &[Stmt],
+        scopes: &mut Vec<HashSet<String>>,
+        type_params: &[String],
+        context: &str,
+        loop_depth: usize,
+    ) -> Result<()> {
+        for stmt in stmts {
+            self.stmt(stmt, scopes, type_params, context, loop_depth)?;
+        }
+        Ok(())
+    }
+
+    fn stmt(
+        &self,
+        stmt: &Stmt,
+        scopes: &mut Vec<HashSet<String>>,
+        type_params: &[String],
+        context: &str,
+        loop_depth: usize,
+    ) -> Result<()> {
+        match stmt {
+            Stmt::Let { name, ty, init, .. } => {
+                if let Some(ty) = ty {
+                    self.type_ref(ty, type_params, context)?;
+                }
+                self.expr(init, scopes, type_params, context)?;
+                scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(name.clone());
+                Ok(())
+            }
+            Stmt::Assign { name, expr } => {
+                self.expr(expr, scopes, type_params, context)?;
+                if Self::in_scope(scopes, name) {
+                    Ok(())
+                } else {
+                    Err(CompileError::new(format!(
+                        "assignment to undefined variable `{name}` in {context}"
+                    )))
+                }
+            }
+            Stmt::IndexAssign { target, index, expr } => {
+                self.expr(target, scopes, type_params, context)?;
+                self.expr(index, scopes, type_params, context)?;
+                self.expr(expr, scopes, type_params, context)
+            }
+            Stmt::FieldAssign { target, expr, .. } => {
+                self.expr(target, scopes, type_params, context)?;
+                self.expr(expr, scopes, type_params, context)
+            }
+            Stmt::Print(expr) | Stmt::Expr(expr) | Stmt::Return(Some(expr)) => {
+                self.expr(expr, scopes, type_params, context)
+            }
+            Stmt::Return(None) => Ok(()),
+            Stmt::Break | Stmt::Continue => {
+                if loop_depth == 0 {
+                    let keyword = if matches!(stmt, Stmt::Break) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
+                    Err(CompileError::new(format!(
+                        "`{keyword}` outside of a loop in {context}"
+                    )))
+                } else {
+                    Ok(())
+                }
+            }
+            Stmt::If { cond, then_block, else_block } => {
+                self.expr(cond, scopes, type_params, context)?;
+                self.block(then_block, scopes, type_params, context, loop_depth)?;
+                if let Some(else_block) = else_block {
+                    self.block(else_block, scopes, type_params, context, loop_depth)?;
+                }
+                Ok(())
+            }
+            Stmt::While { cond, body } => {
+                self.expr(cond, scopes, type_params, context)?;
+                self.block(body, scopes, type_params, context, loop_depth + 1)
+            }
+            Stmt::For { var, start, end, body } => {
+                self.expr(start, scopes, type_params, context)?;
+                self.expr(end, scopes, type_params, context)?;
+                scopes.push(HashSet::from([var.clone()]));
+                let result = self.stmts(body, scopes, type_params, context, loop_depth + 1);
+                scopes.pop();
+                result
+            }
+            Stmt::ForEach { var, iterable, body } => {
+                self.expr(iterable, scopes, type_params, context)?;
+                scopes.push(HashSet::from([var.clone()]));
+                let result = self.stmts(body, scopes, type_params, context, loop_depth + 1);
+                scopes.pop();
+                result
+            }
+            Stmt::Match { scrutinee, arms } => {
+                self.expr(scrutinee, scopes, type_params, context)?;
+                for arm in arms {
+                    let bindings = self.pattern(&arm.pattern, context)?;
+                    scopes.push(bindings);
+                    let result =
+                        self.stmts(&arm.body, scopes, type_params, context, loop_depth);
+                    scopes.pop();
+                    result?;
+                }
+                Ok(())
+            }
+            Stmt::Block(inner) => self.block(inner, scopes, type_params, context, loop_depth),
+        }
+    }
+
+    /// Validate a match pattern's enum/variant/bindings, returning
+    /// the names it binds.
+    fn pattern(&self, pattern: &Pattern, context: &str) -> Result<HashSet<String>> {
+        match pattern {
+            Pattern::Wildcard => Ok(HashSet::new()),
+            Pattern::Variant { enum_name, variant, bindings } => {
+                let def = self.enums.get(enum_name.as_str()).ok_or_else(|| {
+                    CompileError::new(format!(
+                        "unknown enum `{enum_name}` in {context}"
+                    ))
+                })?;
+                let variant_def = def.variant(variant).ok_or_else(|| {
+                    CompileError::new(format!(
+                        "enum `{enum_name}` has no variant `{variant}` in {context}"
+                    ))
+                })?;
+                if bindings.len() != variant_def.fields.len() {
+                    return Err(CompileError::new(format!(
+                        "pattern `{enum_name}::{variant}` binds {} value(s), \
+                         but the variant carries {} in {context}",
+                        bindings.len(),
+                        variant_def.fields.len()
+                    )));
+                }
+                let mut bound = HashSet::new();
+                for binding in bindings {
+                    if binding != "_" && !bound.insert(binding.clone()) {
+                        return Err(CompileError::new(format!(
+                            "duplicate binding `{binding}` in pattern \
+                             `{enum_name}::{variant}` in {context}"
+                        )));
+                    }
+                }
+                Ok(bound)
+            }
+        }
+    }
+
+    fn expr(
+        &self,
+        expr: &Expr,
+        scopes: &mut Vec<HashSet<String>>,
+        type_params: &[String],
+        context: &str,
+    ) -> Result<()> {
+        match expr {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) => Ok(()),
+            Expr::Var(name) => {
+                // A variable in scope, or a named function used as
+                // a value (plain or generic; monomorphization
+                // instantiates the latter from the expected type).
+                if Self::in_scope(scopes, name) || self.functions.contains_key(name.as_str()) {
+                    Ok(())
+                } else {
+                    Err(CompileError::new(format!(
+                        "undefined variable `{name}` in {context}"
+                    )))
+                }
+            }
+            Expr::Unary { expr: inner, .. } => self.expr(inner, scopes, type_params, context),
+            Expr::Binary { left, right, .. } => {
+                self.expr(left, scopes, type_params, context)?;
+                self.expr(right, scopes, type_params, context)
+            }
+            Expr::Call { name, type_args, args } => {
+                self.type_args(type_args, type_params, context)?;
+                for arg in args {
+                    self.expr(arg, scopes, type_params, context)?;
+                }
+                // A call through a closure variable: its arity
+                // depends on the variable's type, which may itself
+                // involve a type parameter, so it is not checked
+                // here.
+                if Self::in_scope(scopes, name) {
+                    return Ok(());
+                }
+                if is_builtin(name) {
+                    if !type_args.is_empty() {
+                        return Err(CompileError::new(format!(
+                            "`{name}` is a built-in function and does not take \
+                             type arguments in {context}"
+                        )));
+                    }
+                    let expected = match name.as_str() {
+                        "push" => 2,
+                        "substr" => 3,
+                        "char_at" | "char_code" | "pow" | "write_file" => 2,
+                        "args" | "read_line" => 0,
+                        _ => builtin_signature(name).map(|(p, _)| p.len()).unwrap_or(1),
+                    };
+                    if args.len() != expected {
+                        return Err(CompileError::new(format!(
+                            "`{name}` takes {expected} argument(s), got {} in {context}",
+                            args.len()
+                        )));
+                    }
+                    return Ok(());
+                }
+                let def = self.functions.get(name.as_str()).ok_or_else(|| {
+                    CompileError::new(format!(
+                        "undefined function `{name}` in {context}"
+                    ))
+                })?;
+                if !type_args.is_empty() && type_args.len() != def.type_params.len() {
+                    return Err(CompileError::new(format!(
+                        "function `{name}` takes {} type argument(s), got {} in {context}",
+                        def.type_params.len(),
+                        type_args.len()
+                    )));
+                }
+                if args.len() != def.params.len() {
+                    return Err(CompileError::new(format!(
+                        "function `{name}` takes {} argument(s), got {} in {context}",
+                        def.params.len(),
+                        args.len()
+                    )));
+                }
+                Ok(())
+            }
+            Expr::CallExpr { callee, args } => {
+                self.expr(callee, scopes, type_params, context)?;
+                for arg in args {
+                    self.expr(arg, scopes, type_params, context)?;
+                }
+                Ok(())
+            }
+            Expr::Lambda { params, return_type, body } => {
+                let mut seen = HashSet::new();
+                for (pname, pty) in params {
+                    if !seen.insert(pname.clone()) {
+                        return Err(CompileError::new(format!(
+                            "duplicate parameter `{pname}` in closure in {context}"
+                        )));
+                    }
+                    self.type_ref(pty, type_params, context)?;
+                }
+                self.type_ref(return_type, type_params, context)?;
+                scopes.push(params.iter().map(|(n, _)| n.clone()).collect());
+                // A closure is its own function: `break` inside it
+                // is not inside any enclosing loop.
+                let result = self.stmts(body, scopes, type_params, context, 0);
+                scopes.pop();
+                result
+            }
+            Expr::ArrayLit { elems, .. } => {
+                for elem in elems {
+                    self.expr(elem, scopes, type_params, context)?;
+                }
+                Ok(())
+            }
+            Expr::Index { target, index } => {
+                self.expr(target, scopes, type_params, context)?;
+                self.expr(index, scopes, type_params, context)
+            }
+            Expr::Field { target, .. } => self.expr(target, scopes, type_params, context),
+            Expr::StructLit { name, type_args, fields } => {
+                self.type_args(type_args, type_params, context)?;
+                for (_, value) in fields {
+                    self.expr(value, scopes, type_params, context)?;
+                }
+                let def = self.structs.get(name.as_str()).ok_or_else(|| {
+                    CompileError::new(format!("unknown struct `{name}` in {context}"))
+                })?;
+                if !type_args.is_empty() && type_args.len() != def.type_params.len() {
+                    return Err(CompileError::new(format!(
+                        "struct `{name}` takes {} type argument(s), got {} in {context}",
+                        def.type_params.len(),
+                        type_args.len()
+                    )));
+                }
+                let mut seen = HashSet::new();
+                for (field, _) in fields {
+                    if !seen.insert(field.clone()) {
+                        return Err(CompileError::new(format!(
+                            "duplicate field `{field}` in `{name}` literal in {context}"
+                        )));
+                    }
+                    if def.field_type(field).is_none() {
+                        return Err(CompileError::new(format!(
+                            "struct `{name}` has no field `{field}` in {context}"
+                        )));
+                    }
+                }
+                for (field, _) in &def.fields {
+                    if !seen.contains(field) {
+                        return Err(CompileError::new(format!(
+                            "missing field `{field}` in `{name}` literal in {context}"
+                        )));
+                    }
+                }
+                Ok(())
+            }
+            Expr::EnumLit { enum_name, type_args, variant, args } => {
+                self.type_args(type_args, type_params, context)?;
+                for arg in args {
+                    self.expr(arg, scopes, type_params, context)?;
+                }
+                let def = self.enums.get(enum_name.as_str()).ok_or_else(|| {
+                    CompileError::new(format!(
+                        "unknown enum `{enum_name}` in {context}"
+                    ))
+                })?;
+                if !type_args.is_empty() && type_args.len() != def.type_params.len() {
+                    return Err(CompileError::new(format!(
+                        "enum `{enum_name}` takes {} type argument(s), got {} in {context}",
+                        def.type_params.len(),
+                        type_args.len()
+                    )));
+                }
+                let variant_def = def.variant(variant).ok_or_else(|| {
+                    CompileError::new(format!(
+                        "enum `{enum_name}` has no variant `{variant}` in {context}"
+                    ))
+                })?;
+                if args.len() != variant_def.fields.len() {
+                    return Err(CompileError::new(format!(
+                        "`{enum_name}::{variant}` takes {} argument(s), got {} in {context}",
+                        variant_def.fields.len(),
+                        args.len()
+                    )));
+                }
+                Ok(())
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.expr(scrutinee, scopes, type_params, context)?;
+                for arm in arms {
+                    let bindings = self.pattern(&arm.pattern, context)?;
+                    scopes.push(bindings);
+                    let result = self.expr(&arm.expr, scopes, type_params, context);
+                    scopes.pop();
+                    result?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Reject assignment to an immutable variable, including one

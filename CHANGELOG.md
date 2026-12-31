@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.0.5
+
+- Unused generic templates are now validated: a generic function,
+  struct or enum that is never instantiated is still checked for
+  errors that do not depend on its type arguments — unknown type
+  names, wrong numbers of type arguments, duplicate
+  fields/variants/parameters, `void` fields and payloads, undefined
+  variables, assignment targets and functions, wrong argument
+  counts (including builtins), struct literals with
+  unknown/missing/duplicate fields, enum literals and match
+  patterns naming unknown enums/variants or the wrong number of
+  payload values/bindings, and `break`/`continue` outside a loop.
+  Previously such a template was dropped by monomorphization before
+  the checker ran, so those errors were silently accepted until the
+  template happened to be used. Errors that depend on the concrete
+  type arguments are still reported at instantiation time, and a
+  template valid for some type arguments is not rejected for
+  failing at others.
+
 ## 3.0.4
 
 - Left-to-right evaluation on the C target: C leaves function-argument

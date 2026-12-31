@@ -711,6 +711,117 @@ fn duplicate_type_parameters_are_rejected() {
 }
 
 #[test]
+fn unused_generic_templates_are_validated() {
+    // Errors that do not depend on the type arguments are reported
+    // even when the generic definition is never instantiated (and
+    // is therefore dropped before the checker runs).
+    for (source, needle) in [
+        (
+            "struct Box<T> { value: Missing } fn main() -> int { return 0; }",
+            "unknown type `Missing`",
+        ),
+        (
+            "enum E<T> { V(T), V(int) } fn main() -> int { return 0; }",
+            "duplicate variant `V`",
+        ),
+        (
+            "struct S<T> { a: T, a: int } fn main() -> int { return 0; }",
+            "duplicate field `a`",
+        ),
+        (
+            "fn f<T>(x: T, x: int) -> int { return 0; } fn main() -> int { return 0; }",
+            "duplicate parameter `x`",
+        ),
+        (
+            "fn f<T>(x: Pair<T>) -> int { return 0; } \
+             struct Pair<A, B> { first: A, second: B } \
+             fn main() -> int { return 0; }",
+            "takes 2 type argument(s), got 1",
+        ),
+        (
+            "fn f<T>(x: T) -> int { return nosuchvar; } fn main() -> int { return 0; }",
+            "undefined variable `nosuchvar`",
+        ),
+        (
+            "fn f<T>(x: T) -> int { nosuchvar = 1; return 0; } \
+             fn main() -> int { return 0; }",
+            "assignment to undefined variable `nosuchvar`",
+        ),
+        (
+            "fn f<T>(x: T) -> int { return nosuchfn(x); } fn main() -> int { return 0; }",
+            "undefined function `nosuchfn`",
+        ),
+        (
+            "fn g(a: int) -> int { return a; } \
+             fn f<T>(x: T) -> int { return g(1, 2); } fn main() -> int { return 0; }",
+            "function `g` takes 1 argument(s), got 2",
+        ),
+        (
+            "fn f<T>(x: T) -> int { return len(x, x); } fn main() -> int { return 0; }",
+            "`len` takes 1 argument(s), got 2",
+        ),
+        (
+            "struct P { x: int, y: int } \
+             fn f<T>(v: T) -> int { let p = P { x: 1, z: 2 }; return p.x; } \
+             fn main() -> int { return 0; }",
+            "struct `P` has no field `z`",
+        ),
+        (
+            "struct P { x: int, y: int } \
+             fn f<T>(v: T) -> int { let p = P { x: 1 }; return p.x; } \
+             fn main() -> int { return 0; }",
+            "missing field `y`",
+        ),
+        (
+            "enum E { V(int) } \
+             fn f<T>(v: T) -> int { let e = E::W(1); return 0; } \
+             fn main() -> int { return 0; }",
+            "enum `E` has no variant `W`",
+        ),
+        (
+            "enum E { V(int, int) } \
+             fn f<T>(v: E) -> int { return match v { E::V(a) => a }; } \
+             fn main() -> int { return 0; }",
+            "binds 1 value(s)",
+        ),
+        (
+            "fn f<T>(x: T) -> int { break; return 0; } fn main() -> int { return 0; }",
+            "`break` outside of a loop",
+        ),
+        (
+            "fn f<T>(x: T) -> int { let g = fn(y: Missing) -> int { return 0; }; return 0; } \
+             fn main() -> int { return 0; }",
+            "unknown type `Missing`",
+        ),
+    ] {
+        let err = run_source(source).unwrap_err().to_string();
+        assert!(err.contains(needle), "{source}: {err}");
+    }
+
+    // Templates that are valid for some type arguments must not be
+    // rejected just because they would fail at others, and unused
+    // valid templates still compile and are dropped.
+    let out = run_source(
+        "fn as_string<T>(x: T) -> string { return x; }
+         fn plus_one<T>(x: T) -> int { return x + 1; }
+         struct Box<T> { value: T }
+         fn main() -> int { print(42); return 0; }",
+    )
+    .unwrap();
+    assert_eq!(out, "42\n");
+
+    // Used templates keep working, including closure-variable calls
+    // and named functions passed as values inside a template.
+    let out = run_source(
+        "fn double(n: int) -> int { return n * 2; }
+         fn apply<T>(f: fn(T) -> T, x: T) -> T { return f(x); }
+         fn main() -> int { print(apply(double, 21)); return 0; }",
+    )
+    .unwrap();
+    assert_eq!(out, "42\n");
+}
+
+#[test]
 fn wrong_number_of_type_arguments_in_expressions_is_rejected() {
     for source in [
         // Extra (and missing) type arguments in expression position.

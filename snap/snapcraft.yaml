@@ -1,6 +1,6 @@
 name: unic
 base: core24
-version: '3.0.4'
+version: '3.0.5'
 summary: UniC compiler and language with seven back ends, in pure Rust
 description: |
   UniC is a pure-Rust, std-only compiler and language with seven back

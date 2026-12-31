@@ -1,6 +1,6 @@
 [package]
 name = "universal-compiler"
-version = "3.0.4"
+version = "3.0.5"
 edition = "2021"
 license-file = "LICENSE"
 description = "UniC: a universal multi-target compiler written in pure Rust (std only, zero dependencies)"
